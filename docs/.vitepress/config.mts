@@ -41,6 +41,7 @@ export default defineConfig({
           text: '语言互转',
           items: [
             { text: '语言互转总览与核心原理', link: '/interop/overview' },
+            { text: 'Scratch 3.0 全量积木与扩展分类', link: '/interop/scratch-blocks-reference' },
             { text: 'Python 与 Scratch 互转', link: '/interop/python' },
             { text: 'JavaScript 与 TypeScript 互转', link: '/interop/javascript' },
             { text: 'C/C++、Rust 与 Java 的转换映射', link: '/interop/systems-languages' },
