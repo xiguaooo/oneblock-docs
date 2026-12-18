@@ -20,6 +20,7 @@ export default defineConfig({
     logo: '/logo.png',
     nav: [
       { text: '开始使用', link: '/guide/introduction', activeMatch: '^/guide/' },
+      { text: '语言互转', link: '/interop/overview', activeMatch: '^/interop/' },
       { text: '协议规范', link: '/spec/transport', activeMatch: '^/spec/' },
       { text: '集成与实践', link: '/dev/examples-python', activeMatch: '^/dev/' }
     ],
@@ -32,6 +33,18 @@ export default defineConfig({
             { text: '整体架构与设计原则', link: '/guide/architecture' },
             { text: '五分钟快速开始', link: '/guide/quickstart' },
             { text: '核心概念说明', link: '/guide/concepts' }
+          ]
+        }
+      ],
+      '/interop/': [
+        {
+          text: '语言互转',
+          items: [
+            { text: '语言互转总览与核心原理', link: '/interop/overview' },
+            { text: 'Python 与 Scratch 互转', link: '/interop/python' },
+            { text: 'JavaScript 与 TypeScript 互转', link: '/interop/javascript' },
+            { text: 'C/C++、Rust 与 Java 的转换映射', link: '/interop/systems-languages' },
+            { text: '降级策略、诊断与转换边界', link: '/interop/boundaries-and-lowering' }
           ]
         }
       ],
