@@ -1,132 +1,49 @@
-# 整体架构与设计原则
+# 系统架构
 
-OneBlock 采用分层解耦的通信架构，它通过协议网关将外部应用与底层图形化运行时隔离开来，帮助你在保证安全性的前提下实现跨语言、跨编辑器的统一接入。
+OneBlock 采用控制面（HTTP）与事件流（WebSocket）分离的本地客户端-服务端架构，默认绑定回环地址 `127.0.0.1:8765`。协议层不绑定特定 UI 宿主，参考实现见 [AgentWarp Docs](https://xiguaooo.github.io/agentwarp-docs/)。
 
-## 三层解耦模型
+## 通信拓扑
 
-三层解耦模型是 OneBlock 的核心拓扑结构，它把系统划分为应用端、协议网关层和运行时实现端，使每一层都能独立演进和替换。
+```mermaid
+sequenceDiagram
+  participant C as Client (IDE / Agent / CLI)
+  participant H as OneBlock Host (127.0.0.1:8765)
+  participant FS as Workspace / Checkpoints
+  participant VM as Scratch VM
 
-1. 应用端（Client / Agent）：位于最上层，负责业务逻辑编排、大语言模型推理、自动化评测或批处理任务。应用端不直接访问编辑器内存或 `.sb3` 二进制结构，而是通过 HTTP 或 WebSocket 向 `/oneblock/v1` 发送结构化请求并接收事件。
-2. OneBlock 协议网关层（Protocol Gateway）：位于中间层，可以由 TypeScript 服务或桌面端内置的 Rust/Tauri 后端承担。它负责连接管理、会话鉴权、能力协商、请求校验、Action 路由分发、Event 广播、Scratch-IR 编译调度以及快照状态协调。
-3. 运行时与 IDE 实现端（Runtime / IDE Host）：位于最底层，典型实现包括 TurboWarp 的 JavaScript `scratch-vm`、`scratch-blocks`、`scratch-render` 引擎以及配套桌面端宿主。它负责维护可执行的积木状态、渲染画布、执行扩展隔离策略以及展示差异预览界面。
-
-```text
-+-------------------------------------------------------+
-|                   应用端 (Applications)                |
-|   AI 智能体   |   自动化测试脚本   |   外部CLI/工具    |
-+-------------------------------------------------------+
-                     HTTP / WebSocket (/oneblock/v1)
-+-------------------------------------------------------+
-|              OneBlock 协议网关层 (Gateway)             |
-| 鉴权与权限校验 | Action Router | Event Bus | IR 编译器 |
-| 快照与回滚管理 | 视觉差异计算  | 幽灵积木快速通道      |
-+-------------------------------------------------------+
-                        IPC / 内存接口
-+-------------------------------------------------------+
-|           运行时与 IDE 实现端 (Runtime & IDE)          |
-| TurboWarp scratch-vm | scratch-blocks | Rust/Tauri 宿主|
-+-------------------------------------------------------+
+  C->>H: WS Connect /oneblock/v1/ws (Bearer + Origin)
+  H-->>C: Event meta.connected (seq=1, capabilities, implementation)
+  C->>H: POST /oneblock/v1/script.get_ir
+  H->>FS: Read sprites/Hero/code.scratchdsl
+  H-->>C: Response ok (ir, base_sha256)
+  C->>H: POST /oneblock/v1/diff.preview
+  H-->>C: Response ok (DiffResult) + WS Event diff.ready
+  C->>H: POST /oneblock/v1/script.apply_ir (base_sha256, idempotency_key)
+  H->>FS: Lock + Checkpoint + Atomic Write
+  H->>VM: Hot Reload (rollback disk on failure)
+  H-->>C: Response ok + WS Event project.changed
 ```
 
-在实际部署中，协议网关层与运行时实现端既可以运行在同一个桌面应用进程内，也可以分离为无头（Headless）运行时与独立网关服务。
+- **HTTP 控制通道**：`POST http://127.0.0.1:8765/oneblock/v1/<action>` 处理短连接 RPC；`POST /oneblock/v1/assets/upload` 与 `GET /oneblock/v1/assets/<md5>.<ext>` 处理二进制资源。
+- **正向 WebSocket**：`ws://127.0.0.1:8765/oneblock/v1/ws` 推送 `meta.*`、`project.*`、`diff.*`、`vm.*`、`approval.*` 事件，同时支持全双工动作调用。
+- **反向 WebSocket**：适用于多工作区集中代理场景，由宿主主动连向应用端并携带 `Authorization` 与 `X-OneBlock-Self-ID`。
 
-## Action Router 与 Event 推送机制
+## 五层职责边界
 
-Action Router 与 Event 推送机制共同构成了协议的双向通信骨干，帮助你同时处理“主动发起的控制指令”和“运行时主动通知的状态变化”。
+| 分层 | 职责 | 禁止越界行为 |
+| :--- | :--- | :--- |
+| 传输适配层 | HTTP/WS 监听、信封解析、大小上限、心跳、Origin/CORS | 禁止直接操作磁盘或 VM 对象 |
+| 鉴权与策略层 | Token 校验、5 Scope 隔离、路径穿越拦截、异步审批挂起 | 禁止日志打印明文 Token |
+| 动作路由与幂等层 | URL 与 body `action` 一致性校验、5 分钟幂等缓存、整型 `echo` 保真 | 禁止把 `int` `echo` 转成 `string` |
+| 工作区与 IR 引擎 | `code.scratchdsl` 编解码、写锁（`5001`）、乐观锁（`5002`）、检查点与原子回滚（`5005`） | 禁止在 `sprites/` 下复制二进制资产 |
+| 运行时与扩展桥接 | Scratch VM 启停/热重载、独立低延迟 Ghost Blocks 通道、可选 `oneblock-cc` 桥接 | 补全通道禁止申请工作区写锁 |
 
-### Action Router 请求分发
+## 安全写入标准流水线
 
-Action Router 会解析外部传入的控制指令，在完成身份与参数校验后，将其精准分发到对应的处理器。
+推荐所有自动化脚本与 AI Agent 按固定 5 步执行变更：
 
-- 每个 Action 请求都包含 `action` 名称、`params` 参数对象，以及用于关联响应的可选 `echo` 字段。
-- 网关在路由前会执行三项前置检查：会话令牌是否有效、当前权限级别是否允许该操作、目标资源（如角色名称或工作区路径）是否存在。
-- 对于耗时操作（例如编译大型工程或等待用户在界面上确认差异），网关可以通过异步事件通知进度，或通过明确的超时错误码返回状态。
-
-详细的标准指令集请参阅 [控制指令（Actions）](/spec/actions)。
-
-### Event 推送机制
-
-Event 推送机制允许实现端在状态发生变化时主动通知已订阅的应用端，避免客户端通过高频轮询获取工程动态。
-
-- 连接建立后，网关会推送生命周期事件（例如连接就绪与心跳事件 `meta.heartbeat`），帮助客户端确认链路健康状态。
-- 当用户在编辑器中手动切换角色、保存工程或响应差异预览时，网关会通过 Event Bus 向有权限的客户端广播对应事件。
-- 对于存在先后顺序依赖的状态变更，实现端应附带递增序号或时间戳，便于应用端按序处理。
-
-完整的事件类型与负载格式请参阅 [事件推送（Events）](/spec/events)。
-
-## Scratch-IR 双向无损编译层
-
-Scratch-IR 双向无损编译层负责在原生 `project.json` 与可读的文本化脚本之间建立准确映射，帮助你安全地读取、分析并改写角色逻辑。
-
-在解构后的工程目录中，每个角色的脚本被保存为 `sprites/<Name>/code.scratchdsl`。编译层在双向转换过程中承担以下职责：
-
-- 正向解析（`project.json` 到 `code.scratchdsl`）：提取积木树结构、输入参数、字段引用以及积木在画布上的位置信息（`@pos`）与注释（`@note`），生成结构稳定、适合版本对比的文本代码。
-- 反向编译（`code.scratchdsl` 到 `project.json`）：将文本脚本重新还原为符合 TurboWarp `scratch-vm` 规范的 JSON 对象，并补全内部积木 ID 与上下级连接引用。
-- 安全校验与白名单拦截：在反向编译时对照 opcode 白名单逐条校验指令名称、参数数量与数据类型，及时拦截幻觉指令或非法引用，防止损坏工作区工程。
-- 无损保留元信息：对于未修改的积木节点、坐标与注释，编译器尽量保持原有位置与结构不变，避免产生无意义的全局差异。
-
-有关 `code.scratchdsl` 与数据结构的细节说明，请参阅 [核心概念说明](/guide/concepts) 与 [通用数据类型](/spec/data-types)。
-
-## 视觉差异对比与快照回滚架构
-
-视觉差异对比与快照回滚架构为所有修改类操作提供保护网，帮助你在使用自动化工具改写积木时清晰了解变更范围，并能随时恢复到安全状态。
-
-整个修改链路遵循“先快照、再计算、后预览、再提交”的受控流程：
-
-1. 创建变更前快照（Checkpoint）：网关在执行写入操作前，自动记录目标角色或工作区的基线状态，并分配唯一的快照标识。
-2. 计算结构化差异（Visual Block Diff）：引擎对比基线版本与候选版本的积木树，将变化归类为三类直观状态——新增（绿色标识）、删除（红色标识）和修改（黄色标识）。
-3. 推送预览或等待确认：对于配置为需要人工审核的会话，实现端会在画布上高亮展示差异摘要，并通过事件通知应用端等待用户接受或拒绝。
-4. 提交生效或一键回滚：用户确认后，变更正式写入运行时与解构目录；若结果不符合预期或验证失败，可依据快照标识快速回滚至基线状态。
-
-对于单行补全等高频轻量交互，网关提供独立的幽灵积木（Ghost Blocks）快速通道。该通道允许实现端直接向画布的预览层推送候选积木，用户按确认键采纳、按取消键忽略，既避免阻塞主智能体循环，也无需在每次按键时触发完整快照。
-
-## 常见部署拓扑
-
-OneBlock 支持多种部署形态，帮助你根据桌面交互、自动化测试或服务端批处理的需求灵活安排网关与运行时位置。
-
-### 桌面一体化模式
-
-桌面一体化模式将协议网关与图形化编辑器运行在同一桌面应用内，适合个人开发与本地 AI 智能体协作。
-
-- 桌面宿主（例如基于 Rust/Tauri 的后端进程）负责监听本地回环地址、管理解构目录并执行 Scratch-IR 编译。
-- 前端界面通过进程内 IPC 通道接收差异预览与幽灵积木建议，并渲染在 `scratch-blocks` 画布上。
-- 工程文件始终保存在本地工作区，减少外部网络延迟与敏感数据外传风险。
-
-### 无头运行时模式
-
-无头运行时模式剥离了图形化界面，仅保留 `scratch-vm` 与协议网关，适合持续集成、作业评测和大规模自动化脚本场景。
-
-- 网关在启动时加载目标工作区或 `.sb3` 工程至无头引擎，直接响应 HTTP 查询或脚本校验指令。
-- 对于依赖界面的能力（如 `visual_diff` 与 `ghost_blocks`），无头实现端只需在 `capabilities` 中省略对应标识即可。
-- 多个无头实例可以并行启动在不同端口或容器中，实现高吞吐的批量测试。
-
-## 核心设计原则
-
-OneBlock 在制定每一条接口规范时都遵循五项核心原则，帮助你构建稳定、易维护且边界清晰的集成方案。
-
-- 单一事实源：工作区中的工程状态与运行时内存状态应保持清晰的一致性契约，任何外部修改都必须经过网关统一调度，避免多处并行写入导致状态分裂。
-- 可预测性：相同的请求输入在相同工程状态下应产生可预期的响应结构与错误码；所有非预期失败都必须返回标准错误对象，而不是静默忽略或返回半成品状态。
-- 最小权限：连接默认授予只读或受限权限，涉及写入角色脚本、触发快照回滚或调用敏感扩展的操作必须通过会话令牌与权限分级显式授权。
-- 语言无关：协议仅依赖通用的 HTTP、WebSocket 与 UTF-8 JSON 格式，不绑定特定编程语言的运行时对象或序列化库，便于多语言生态接入。
-- 渐进扩展：核心规范保持精简，高级特性（如视觉差异预览、幽灵积木补全或特定编译器接入）通过能力协商按需开启，避免增加基础实现端的接入门槛。
-
-## 组件职责对照表
-
-下表汇总了 OneBlock 架构中各主要组件的职责边界与推荐实现方式，帮助实现者合理拆分模块。
-
-| 组件名称 | 所属层级 | 核心职责 | 推荐实现位置 |
-| --- | --- | --- | --- |
-| 外部 AI 智能体 / CLI | 应用端 | 任务规划、提示词构造、调用协议 API、处理事件回调 | Python / Node.js / Go / Rust 独立进程 |
-| 鉴权与权限模块 | 协议网关层 | 校验会话令牌、检查权限级别、拒绝越权写入 | 网关服务或 Tauri Rust 后端 |
-| Action Router | 协议网关层 | 解析 `action` 与 `params`、校验参数、分发至内部处理器 | 网关服务（TypeScript 或 Rust） |
-| Event Bus | 协议网关层 | 维护订阅关系、推送心跳与工程状态变更事件 | 网关服务内存总线 |
-| Scratch-IR 编译器 | 协议网关层 | 在 `project.json` 与 `code.scratchdsl` 间双向无损转换并校验白名单 | Rust 原生模块或独立 TypeScript 包 |
-| 快照与差异引擎 | 协议网关层 | 管理 Checkpoint 存储、生成增删改结构化 Diff | 网关存储层或桌面端后端 |
-| `scratch-vm` / `scratch-blocks` | 运行时实现端 | 执行积木逻辑、渲染可视化画布、兼容 `.sb3` 与扩展 | 编辑器前端或无头 Node.js 进程 |
-
-## 下一步阅读
-
-- 立即动手发起首个协议请求：前往 [五分钟快速开始](/guide/quickstart)。
-- 了解工作区目录、令牌与 Diff 的具体含义：前往 [核心概念说明](/guide/concepts)。
-- 查看通信连接与认证细节：前往 [传输层与通信规范](/spec/transport) 与 [身份验证与权限](/spec/authentication)。
-- 参考网关构建与模块验收标准：前往 [实现端开发指南](/dev/implementer-guide) 与 [一致性测试说明](/dev/conformance)。
+1. `script.get_ir`：获取当前脚本与 `base_sha256`。
+2. `script.validate_ir`：静态校验语法与 opcode，读取 `blocks_count`。
+3. `diff.preview`：生成块级差异并触发 `diff.ready`，供人工或 CI 审查。
+4. `script.apply_ir`：携带 `base_sha256`、`idempotency_key` 与 `create_checkpoint: true` 执行原子写入。
+5. 监听 `project.changed`（或异步审批时的 `approval.requested` / `approval.resolved`）确认最终状态。

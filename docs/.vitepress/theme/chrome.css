@@ -1,0 +1,213 @@
+/* ============================================================
+   导航栏、阅读进度条、搜索与侧边栏（零卡片 backdrop-filter）
+   ============================================================ */
+
+.VPNav {
+  z-index: 30;
+}
+
+.VPNavBar {
+  position: relative;
+  z-index: 0;
+  border-bottom: 1px solid color-mix(in srgb, var(--ob-line) 85%, transparent);
+  background: transparent !important;
+  transition: box-shadow 0.3s var(--ease), border-color 0.3s var(--ease);
+}
+
+.VPNavBar::before {
+  content: "";
+  position: absolute;
+  z-index: 0;
+  inset: 0;
+  pointer-events: none;
+  background: color-mix(in srgb, var(--ob-bg) 94%, transparent);
+  transition: background 0.3s var(--ease);
+}
+
+.VPNavBar::after {
+  content: "";
+  position: absolute;
+  z-index: 2;
+  right: 0;
+  bottom: -1px;
+  left: 0;
+  height: 1px;
+  pointer-events: none;
+  background: linear-gradient(
+    90deg,
+    transparent,
+    color-mix(in srgb, var(--ob-brand) 38%, transparent) 24%,
+    color-mix(in srgb, var(--ob-sky) 42%, transparent) 52%,
+    color-mix(in srgb, var(--ob-brand) 38%, transparent) 78%,
+    transparent
+  );
+  opacity: 0.72;
+}
+
+.VPNavBar > .wrapper {
+  position: relative;
+  z-index: 1;
+}
+
+.VPNavBar .divider {
+  display: none;
+}
+
+body.is-scrolled .VPNavBar {
+  border-bottom-color: var(--ob-line-2);
+  box-shadow: var(--sh-1);
+}
+
+body.is-scrolled .VPNavBar::before {
+  background: color-mix(in srgb, var(--ob-card) 96%, transparent);
+}
+
+.VPNavBarTitle .title {
+  gap: 10px;
+  color: var(--ob-ink);
+  font-family: var(--ob-display);
+  font-weight: 700;
+  letter-spacing: -0.015em;
+  transition: transform 0.28s var(--ease);
+}
+
+.VPNavBarTitle .logo {
+  height: 26px;
+  border-radius: 6px;
+  transition: transform 0.28s var(--ease);
+}
+
+body.is-scrolled .VPNavBarTitle .logo {
+  transform: scale(0.92);
+}
+
+.VPNavBar .VPNavBarMenuLink {
+  position: relative;
+  padding: 0 12px;
+  color: var(--ob-ink-2);
+  font-size: 14px;
+  font-weight: 500;
+  transition: color 0.24s var(--ease);
+}
+
+.VPNavBar .VPNavBarMenuLink::after {
+  content: "";
+  position: absolute;
+  right: 12px;
+  bottom: 14px;
+  left: 12px;
+  height: 2px;
+  border-radius: 2px;
+  background: linear-gradient(90deg, var(--ob-brand), var(--ob-sky));
+  transform: scaleX(0);
+  transform-origin: center;
+  transition: transform 0.28s var(--ease);
+}
+
+.VPNavBar .VPNavBarMenuLink:hover,
+.VPNavBar .VPNavBarMenuLink.active {
+  color: var(--ob-ink);
+}
+
+.VPNavBar .VPNavBarMenuLink.active::after,
+.VPNavBar .VPNavBarMenuLink:hover::after {
+  transform: scaleX(1);
+}
+
+.dark .VPNavBar .VPNavBarMenuLink {
+  color: var(--ob-ink-2);
+}
+
+.dark .VPNavBar .VPNavBarMenuLink:hover,
+.dark .VPNavBar .VPNavBarMenuLink.active {
+  color: var(--ob-ink);
+}
+
+/* 胶囊搜索框 */
+.DocSearch-Button,
+.VPNavBarSearchButton {
+  border: 1px solid var(--ob-line-2) !important;
+  border-radius: 999px !important;
+  background: color-mix(in srgb, var(--ob-card) 88%, transparent) !important;
+  transition: border-color 0.24s var(--ease), box-shadow 0.24s var(--ease) !important;
+}
+
+.DocSearch-Button:hover,
+.VPNavBarSearchButton:hover {
+  border-color: var(--ob-brand) !important;
+  box-shadow: var(--sh-1) !important;
+}
+
+/* 顶部阅读进度条 */
+.read-progress {
+  position: fixed;
+  z-index: 60;
+  top: 0;
+  right: 0;
+  left: 0;
+  height: 2.5px;
+  pointer-events: none;
+}
+
+.read-progress-bar {
+  display: block;
+  width: 100%;
+  height: 100%;
+  background: linear-gradient(90deg, var(--ob-brand), var(--ob-sky));
+  transform: scaleX(0);
+  transform-origin: left center;
+  opacity: 0;
+  will-change: transform;
+}
+
+/* 移动端二级导航条不透字 */
+.VPLocalNav {
+  border-bottom: 1px solid var(--ob-line);
+  background: var(--ob-bg) !important;
+}
+
+/* 侧边栏 */
+.VPSidebar {
+  border-right: 1px solid var(--ob-line);
+  background: transparent !important;
+}
+
+.VPSidebar::before {
+  content: "";
+  position: fixed;
+  z-index: -1;
+  top: 0;
+  bottom: 0;
+  left: 0;
+  width: var(--vp-sidebar-width);
+  background: color-mix(in srgb, var(--ob-bg-2) 68%, var(--ob-bg));
+  pointer-events: none;
+}
+
+.VPSidebarItem.level-0 > .item > .text {
+  color: var(--ob-ink);
+  font-family: var(--ob-display);
+  font-size: 13px;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+}
+
+.VPSidebarItem.is-active > .item > .link > .text {
+  color: var(--ob-brand);
+  font-weight: 600;
+}
+
+.VPSidebarItem.level-1.is-active > .item {
+  position: relative;
+}
+
+.VPSidebarItem.level-1.is-active > .item::before {
+  content: "";
+  position: absolute;
+  top: 6px;
+  bottom: 6px;
+  left: -10px;
+  width: 2.5px;
+  border-radius: 2px;
+  background: linear-gradient(180deg, var(--ob-brand), var(--ob-sky));
+}

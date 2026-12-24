@@ -1,146 +1,78 @@
-# 身份验证与安全边界
+# 鉴权与作用域规范 (Authentication & Scopes)
 
-OneBlock 协议的安全性规范定义了访问令牌传递、网络监听边界、分级权限授权、高危操作确认以及文件系统隔离要求。遵循这些规则，你可以在赋予 AI Agent 或外部工具自动化控制能力的同时，防止未经授权的访问、越界文件读写与意外的本地系统操作。
+规范版本：`1.0.0`。本文档定义 Bearer Token 传递、5 个独立非层级作用域、WS 鉴权关闭码、回环 Origin 防护与人工审批流。
 
-建议在实现鉴权逻辑前，先阅读 [传输方式与连接握手](/spec/transport) 了解连接建立流程，并配合 [返回码与错误处理](/spec/errors) 正确处理 `2xxx` 系列安全错误码。
+## 1. 鉴权凭据传递
 
-## 访问令牌传递方式
+| 通道 | 必填头部 / 字段 | 约束 |
+| :--- | :--- | :--- |
+| HTTP API | `Authorization: Bearer <token>` | 缺失或无效返回 `2001 UNAUTHORIZED` |
+| HTTP 资源上传/读取 | `Authorization: Bearer <token>` | 分别要求 `write` / `read` Scope |
+| 正向 WS | `Authorization: Bearer <token>`（浏览器端可用 `Sec-WebSocket-Protocol` 承载） | 禁止在日志中记录完整明文 Token |
+| 反向 WS | `Authorization: Bearer <token>` + `X-OneBlock-Self-ID: <id>` | 任一头部缺失时宿主**必须**拒绝握手 |
 
-访问令牌（Access Token）用于向实现端证明调用方身份并关联对应的权限集合，帮助你阻止同机其他未知进程或局域网内的非法连接接入控制接口。
+凭据过期**必须**返回 `2002 TOKEN_EXPIRED`。服务端**应当**使用恒定时间比较校验令牌摘要。
 
-### 请求头传递（推荐）
+## 2. 五个独立作用域 (Non-Hierarchical Scopes)
 
-在 HTTP POST 模式以及支持自定义请求头的 WebSocket 客户端（如 Python、Node.js、Rust、Go 或桌面端插件）中，应始终通过 HTTP 请求头传递令牌：
+OneBlock 定义 5 个相互正交的作用域，**不存在隐式继承关系**（持有 `write` 不自动拥有 `read`、`execute`、`diff` 或 `native`）。
 
-```text
-Authorization: Bearer ob_live_7k9mP2xQ8vR4nL6jT1wY5zA3cF0hB9dE
+| Scope | 语义 | 覆盖动作与端点 |
+| :--- | :--- | :--- |
+| `read` | 读取项目元数据、IR、资源、状态与订阅事件 | `get_status`, `get_version`, `event.subscribe`, `project.get_meta`, `project.get_tree`, `sprite.list`, `asset.list`, `script.get_ir`, `script.validate_ir`, `checkpoint.list`, `vm.get_variables`, `vm.get_state`, `GET /oneblock/v1/assets/<md5>.<ext>` |
+| `write` | 修改工作区文件、脚本 IR、角色、检查点与导出 | `project.open`, `project.export_sb3`, `sprite.create`, `sprite.delete`, `script.apply_ir`, `checkpoint.create`, `checkpoint.rollback`, `POST /oneblock/v1/assets/upload` |
+| `execute` | 控制 Scratch VM 启停与广播 | `vm.start`, `vm.stop`, `vm.broadcast` |
+| `diff` | 生成积木级差异预览、回滚确认与幽灵补全 | `diff.preview`, `checkpoint.rollback`, `completion.suggest_ghost` |
+| `native` | 涉及原生 I/O 或宿主桥接的高敏扩展能力 | 声明 `native` 能力的扩展动作与原生编译桥接 |
+
+最小权限硬性约束：
+- `project.export_sb3` 涉及磁盘文件写入，**必须**持有 `write` Scope。
+- `checkpoint.rollback` 涉及差异核对与工作区覆写，**必须**同时持有 `write` + `diff` 两个 Scope。
+- `event.subscribe` **必须**持有 `read` Scope。
+- 缺少任一必需 Scope 时，服务端**必须**返回 `2003 FORBIDDEN_SCOPE`，不得泄露受保护资源元数据。
+
+## 3. WebSocket 鉴权关闭码
+
+收到以下 3 个不可恢复关闭码时，客户端**必须**立即停止自动重连：
+
+| WS Close Code | 对应错误码 | 触发条件 | 客户端动作 |
+| :--- | :--- | :--- | :--- |
+| `4001` | `2001 UNAUTHORIZED` | Token 缺失、签名无效或 `X-OneBlock-Self-ID` 非法 | 停止重连，重新获取凭据 |
+| `4002` | `2002 TOKEN_EXPIRED` | Token 过期或已吊销 | 停止重连，刷新凭据后重连 |
+| `4003` | `2003` / `2006` | 权限不足或 `Origin` 不在白名单 | 停止重连，修正策略或白名单 |
+
+## 4. 回环 Origin 与路径穿越防护
+
+- 即使仅监听 `127.0.0.1:8765`，服务端仍**必须**对包含 `Origin` 头的请求做精确白名单匹配（协议 + 主机 + 端口），未授权返回 `2006 ORIGIN_NOT_ALLOWED`。
+- 所有路径、角色名、检查点 ID 与资源名在进入文件系统前**必须**做规范化与 `realpath` 校验；检测到 `..`、绝对路径、空字节或符号链接逃逸，立即返回 `2005 PATH_TRAVERSAL_DENIED`。
+
+## 5. 人工审批流 (Approval Flow)
+
+宿主策略要求人工确认的高风险动作（如 `checkpoint.rollback`、`vm.start` 或 `native` 动作）**可选**转为异步审批：
+
+1. 动作请求立即返回 `status: "async"`, `retcode: 1`（`ASYNC_ACCEPTED`），原样保留 `echo`。
+2. 服务端推送 `approval.requested`（必须携带原始 `echo` 与 `timeout_ms`）：
+
+```json
+{
+  "event_id": "evt_01J9XK50000000000000000001",
+  "seq": 1025,
+  "time": "2026-12-24T13:32:00.000Z",
+  "type": "approval.requested",
+  "data": {
+    "approval_id": "apr_7a8b9c0d",
+    "echo": 42,
+    "action": "checkpoint.rollback",
+    "reason": "Rollback Hero scripts to cp_0012",
+    "timeout_ms": 60000
+  }
+}
 ```
 
-其中令牌前缀 `ob_live_` 为推荐的可读标识符，便于静态扫描工具识别泄漏的凭证。实现端在解析请求头时应对 `Bearer` 关键字采用大小写不敏感匹配，并对令牌本身进行常量时间字符串比较（Constant-Time Comparison），以防范时序攻击。
+3. 裁决完成后推送 `approval.resolved`，其中 `decision` 仅允许 `"approved"`、`"rejected"` 或 `"expired"`。
+4. 若裁决非 `"approved"`，服务端**必须**中止动作执行并以 `2004 APPROVAL_REJECTED` 结束该操作。
 
-### 查询参数传递（仅限受限环境）
+## 6. 审计日志约束
 
-部分受限环境（如浏览器原生 `new WebSocket(url)` API）无法在握手阶段注入自定义 `Authorization` 请求头。仅在这些场景下，协议允许通过 URL 查询参数传递令牌：
-
-```text
-wss://127.0.0.1:8765/oneblock/v1/ws?access_token=ob_live_7k9mP2xQ8vR4nL6jT1wY5zA3cF0hB9dE
-```
-
-使用查询参数传递时，实现端与反向代理必须遵守以下约束：
-
-- 不得在访问日志、错误追踪或监控面板中记录完整的查询字符串，必须在写入日志前将 `access_token` 值替换为 `[REDACTED]`。
-- 不得将该 URL 暴露给第三方分析脚本或写入 HTTP `Referer` 头。
-- 若请求同时携带 `Authorization` 请求头和 `access_token` 查询参数，实现端必须优先使用请求头；若两者取值不一致，应直接拒绝请求并返回错误码 `2001`。
-
-### 令牌格式与生成标准
-
-实现端生成默认令牌时，应使用密码学安全的伪随机数生成器（CSPRNG）产生至少 256 位（32 字节）的随机熵，并以 Base64URL 或十六进制编码。严禁使用可预测的短口令、时间戳、固定默认字符串（如 `123456` 或 `admin`）作为生产环境令牌。
-
-## 默认本地回环绑定与远程暴露风险
-
-默认本地回环绑定要求实现端在未经显式配置的情况下仅接受来自本机的连接，帮助你消除开箱即用时的局域网或公网未授权访问风险。
-
-### 默认监听地址
-
-所有符合 OneBlock 规范的桌面端 IDE 与本地宿主，在首次启动或未指定监听地址时，必须默认绑定到回环地址：
-
-- IPv4：`127.0.0.1`
-- IPv6：`::1`（可选，与 IPv4 协同监听）
-
-严禁在默认配置中绑定 `0.0.0.0` 或 `::`。当用户明确需要从容器外部、局域网设备或远程服务器接入时，必须通过显式配置项修改监听地址，并在启动日志与用户界面中持续显示当前处于远程监听状态的警示提示。
-
-### 远程暴露风险与防护基线
-
-一旦将 OneBlock 服务暴露至非回环网络接口，实现端必须强制启用以下防护措施，缺失任一项时应拒绝启动远程监听：
-
-- 强制启用访问令牌校验：不允许在关闭鉴权的情况下监听 `0.0.0.0` 或公网地址。
-- 强制启用传输层加密（TLS）：对外传输应使用 `https://` 与 `wss://`，防止令牌、工程源码与指令内容在传输途中被窃听或篡改。
-- 来源校验（Origin Check）：针对 WebSocket 升级请求，实现端应校验 `Origin` 请求头是否在受信任白名单内，防止恶意网页利用跨站 WebSocket 劫持（CSWSH）操控本地 IDE。
-- 失败次数限制：对连续出现 `2001`（令牌无效）的来源 IP 实施短暂冷却或封禁策略，减缓暴力枚举风险。
-
-## 分级权限模型
-
-分级权限模型将 OneBlock 的所有控制指令按风险等级划分为五个独立作用域（Scope），帮助你遵循最小权限原则，仅向特定客户端授予完成任务所需的最低权限。
-
-每个访问令牌在签发时应绑定一个权限列表（如 `["read", "diff"]`）。如果客户端调用了超出其令牌作用域的指令，实现端必须拒绝执行并返回错误码 `2003`（权限不足），且不得泄露目标资源的敏感细节。
-
-| 权限级别 | 标识 | 允许的操作范围 | 典型指令示例 | 风险等级 |
-| :--- | :--- | :--- | :--- | :--- |
-| 只读 | `read` | 读取元信息、工程结构、角色数据、脚本 IR 与运行态变量，不产生任何修改 | `get_meta`、`project.get_meta`、`sprite.get`、`script.get_ir`、`vm.get_variables` | 低 |
-| 写入 | `write` | 创建或修改工程文件、角色造型、资源与应用 Scratch-IR 代码变更 | `project.open`、`sprite.create`、`sprite.delete`、`script.apply_ir` | 中 |
-| 执行 | `execute` | 启动或停止虚拟机运行、触发广播事件以及调用运行态调试能力 | `vm.start`、`vm.stop`、`vm.broadcast` | 中 |
-| 差异与快照 | `diff` | 生成积木差异预览、创建工作区检查点快照以及执行版本回滚 | `diff.preview`、`checkpoint.create`、`checkpoint.list`、`checkpoint.rollback` | 低至中 |
-| 原生扩展 | `native` | 调用未沙盒（unsandboxed）积木扩展、本地系统进程或受限宿主能力 | 注册或执行具备原生访问权限的扩展指令 | 高 |
-
-权限之间彼此独立，不构成隐式包含关系。例如，拥有 `write` 权限的令牌并不自动获得 `execute` 或 `native` 权限；若某个 AI Agent 仅负责代码审查与差异建议，推荐仅签发 `["read", "diff"]` 权限组合。完整指令与所需权限的对应关系见 [控制指令参考](/spec/actions)。
-
-## 未沙盒原生扩展与危险操作的显式用户确认
-
-显式用户确认机制要求实现端在执行高风险动作之前暂停自动流程并征得人类用户同意，帮助你避免 AI Agent 的误操作、提示词注入或恶意代码对本地系统造成不可逆损害。
-
-### 适用范围
-
-以下操作必须触发显式用户确认，即使调用方令牌已具备相应权限也不得静默跳过：
-
-- 加载或运行未沙盒（unsandboxed）的第三方积木扩展（具备访问本地文件系统、网络套接字或宿主进程的能力）。
-- 永久删除非空角色、覆盖未保存的外部修改或清空整个工作区目录。
-- 涉及工作区以外的文件导出或向外部未知 URL 发起包含工程数据的上传。
-- 任何调用了 `native` 权限作用域且未在当前会话中获得单次或限定范围授权的操作。
-
-### 确认流程与事件联动
-
-当实现端拦截到需要确认的操作时，应按以下顺序处理：
-
-1. 将该操作挂起，不得预先执行任何副作用修改。
-2. 向已连接的客户端推送 `approval.requested` 事件，包含操作摘要、风险说明、涉及路径与请求过期时间（详见 [事件推送参考](/spec/events)）。
-3. 在 IDE 桌面界面或终端交互提示中展示清晰的确认弹窗，准确标明调用方来源、目标扩展名称及其请求的原生能力列表。
-4. 用户做出决定后，实现端推送 `approval.resolved` 事件；仅在结果为批准（`approved`）时继续执行原指令，若被拒绝（`rejected`）或超时（`expired`），则向原请求返回错误码 `2004`。
-
-默认情况下，用户点击“允许”仅对当前单次操作有效。如果实现端提供“本会话内信任”选项，应明确提示作用域边界，并在用户关闭工程或重启 IDE 时自动清除临时授权。
-
-## 工作区路径边界与路径穿越防护
-
-工作区路径边界规定所有涉及文件读写的参数都必须严格限制在当前打开的工程根目录之内，帮助你彻底防范路径穿越（Path Traversal）与符号链接逃逸攻击。
-
-### 相对路径与规范化校验
-
-在 [数据结构与 Scratch-IR 编码](/spec/data-types) 中，所有面向协议的路径字段均采用相对于工程根目录的正斜杠路径（例如 `sprites/Hero/code.scratchdsl`）。实现端在访问磁盘前必须依次执行以下检查：
-
-1. 拒绝包含空字节（`\0`）、绝对路径前缀（如 `/`、`C:\`、`\\server\share`）或 Windows 盘符语法的输入。
-2. 拒绝任何包含 `..` 上级目录跳转片段的原始路径，或在词法规范化后验证目标路径是否仍位于工程根目录前缀之下。
-3. 解析路径中涉及的真实文件系统路径（如 `realpath`），防止攻击者通过工程目录内的符号链接（Symlink）或目录联接（Junction）指向 `/etc/passwd` 或用户主目录中的敏感文件。
-4. 禁止协议指令直接读写 `.git/` 内部元数据目录与 `.oneblock/secrets` 等受保护的隐藏配置目录。
-
-一旦任一校验未通过，实现端必须立即中止文件访问并记录安全审计事件，同时向调用方返回错误码 `2005`（路径越界或非法路径）。
-
-## 日志脱敏与令牌轮换建议
-
-日志脱敏与令牌轮换机制帮助你在日常排障与团队协作中降低凭证泄漏后的影响范围，避免敏感信息被长期留存在文本日志或代码仓库中。
-
-### 日志脱敏规则
-
-实现端和客户端在输出调试日志、崩溃报告或审计记录时，必须自动对以下字段进行掩码处理：
-
-- HTTP `Authorization` 请求头值：仅保留方案名及前 6 位或后 4 位（例如 `Bearer ob_liv...9dE`）。
-- URL 中的 `access_token` 查询参数：完整替换为 `[REDACTED]`。
-- 环境变量或工程配置中的第三方模型 API 密钥、签名凭证及私钥内容。
-
-### 令牌轮换建议
-
-- 临时自动化任务或一次性脚本：建议使用短时效令牌（如 1 至 24 小时），任务完成后立即吊销。
-- 长期运行的本地 AI Agent 或桌面端插件：建议每 90 天轮换一次令牌；若怀疑凭证已提交至公共代码仓库、截图暴露或发生异常调用，应立即轮换。
-- 平滑轮换方式：实现端可支持短暂的新旧令牌并行窗口（例如 10 分钟），以便外部服务完成配置更新后再彻底停用旧令牌。
-
-## 安全自查清单
-
-在将 OneBlock 实现端或外部客户端投入日常使用或对外发布前，请对照以下清单逐项核验：
-
-- 默认监听地址是否严格绑定在 `127.0.0.1`，且未开启无鉴权的远程暴露。
-- 远程部署场景是否已强制启用 HTTPS/WSS 与 `Origin` 白名单校验。
-- 是否采用 CSPRNG 生成至少 256 位随机熵的访问令牌，并避免了硬编码默认口令。
-- 是否为不同的外部工具签发了最小权限令牌（例如审查工具仅赋予 `read` 与 `diff`）。
-- 所有未沙盒扩展加载与危险删除操作是否均经过显式用户确认流程，不存在静默绕过开关。
-- 所有路径参数在访问磁盘前是否都经过了绝对路径拒绝、`..` 拦截与符号链接真实路径校验。
-- 日志系统与代理服务器是否已正确脱敏 `Authorization` 请求头和 `access_token` 查询参数。
-
-完成安全边界配置后，请继续阅读 [数据结构与 Scratch-IR 编码](/spec/data-types) 了解协议消息体与工程文件的具体格式。
+- 服务端**应当**记录 `time`、`self_id`、`token_id`、`scopes`、`action`、`retcode`、`idempotency_key`。
+- 审计日志**必须**脱敏 `Authorization` 请求头与明文令牌。

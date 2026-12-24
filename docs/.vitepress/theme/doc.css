@@ -1,0 +1,188 @@
+/* ============================================================
+   正文排版、表格、代码块、大纲与页脚
+   ============================================================ */
+
+.VPDoc .content-container {
+  max-width: 780px;
+}
+
+.vp-doc {
+  color: var(--ob-ink);
+  font-size: 15.5px;
+  line-height: 1.82;
+}
+
+.vp-doc h1 {
+  padding-bottom: 16px;
+  border-bottom: 2px solid var(--ob-ink);
+  font-family: var(--ob-display);
+  font-size: 32px;
+  font-weight: 700;
+  letter-spacing: -0.025em;
+  line-height: 1.25;
+}
+
+.vp-doc h2 {
+  position: relative;
+  margin-top: 44px;
+  padding-top: 24px;
+  padding-left: 14px;
+  border-top: 1px solid var(--ob-line);
+  font-family: var(--ob-display);
+  font-size: 22px;
+  font-weight: 700;
+  letter-spacing: -0.015em;
+}
+
+.vp-doc h2::before {
+  content: "";
+  position: absolute;
+  top: 28px;
+  bottom: 4px;
+  left: 0;
+  width: 3px;
+  border-radius: 2px;
+  background: linear-gradient(180deg, var(--ob-brand), var(--ob-sky));
+}
+
+.vp-doc h3 {
+  margin-top: 28px;
+  font-family: var(--ob-display);
+  font-size: 17.5px;
+  font-weight: 600;
+}
+
+/* 正文链接下划线动画 */
+.vp-doc a {
+  color: var(--ob-brand);
+  text-decoration: none;
+  background-image: linear-gradient(currentColor, currentColor);
+  background-repeat: no-repeat;
+  background-position: 0 100%;
+  background-size: 0% 1px;
+  transition: background-size 0.25s var(--ease), color 0.2s var(--ease);
+}
+
+.vp-doc a:hover {
+  background-size: 100% 1px;
+}
+
+.vp-doc a.header-anchor {
+  background-image: none;
+}
+
+/* 引用块 */
+.vp-doc blockquote {
+  margin: 20px 0;
+  padding: 14px 18px;
+  border-left: 3px solid var(--ob-brand);
+  border-radius: 0 10px 10px 0;
+  background: color-mix(in srgb, var(--ob-card) 82%, var(--ob-bg-2));
+  box-shadow: var(--sh-1);
+  color: var(--ob-ink-2);
+}
+
+/* 圆角卡片表格（修复 overflow: hidden 与表头圆角裁切） */
+.vp-doc table {
+  display: table;
+  width: 100%;
+  margin: 22px 0;
+  border-collapse: separate;
+  border-spacing: 0;
+  overflow: hidden;
+  border: 1px solid var(--ob-line);
+  border-radius: 10px;
+  background: var(--ob-card);
+  box-shadow: var(--sh-1);
+  font-size: 14px;
+}
+
+.vp-doc th {
+  padding: 10px 14px;
+  border-top: none;
+  border-right: none;
+  border-bottom: 1px solid var(--ob-line-2);
+  border-left: none;
+  background: color-mix(in srgb, var(--ob-bg-2) 86%, var(--ob-card));
+  color: var(--ob-ink);
+  font-family: var(--ob-mono);
+  font-size: 12px;
+  font-weight: 700;
+  letter-spacing: 0.03em;
+  text-align: left;
+}
+
+.vp-doc td {
+  padding: 10px 14px;
+  border-top: none;
+  border-right: none;
+  border-bottom: 1px solid var(--ob-line);
+  border-left: none;
+  color: var(--ob-ink-2);
+  vertical-align: top;
+}
+
+.vp-doc tr:last-child td {
+  border-bottom: none;
+}
+
+.vp-doc tbody tr:nth-child(2n) {
+  background: color-mix(in srgb, var(--ob-bg-2) 38%, transparent);
+}
+
+.vp-doc tbody tr:hover {
+  background: color-mix(in srgb, var(--ob-brand) 5%, transparent);
+}
+
+/* 代码块与行内代码 */
+.vp-doc div[class*="language-"] {
+  border: 1px solid var(--ob-line);
+  border-radius: 10px;
+  box-shadow: var(--sh-1);
+}
+
+.vp-doc :not(pre) > code {
+  padding: 2px 6px;
+  border: 1px solid var(--ob-line);
+  border-radius: 5px;
+  background: color-mix(in srgb, var(--ob-bg-2) 80%, var(--ob-card));
+  color: var(--ob-brand-deep);
+  font-size: 0.87em;
+}
+
+.dark .vp-doc :not(pre) > code {
+  color: var(--ob-brand-2);
+}
+
+/* 自定义提示块 */
+.vp-doc .custom-block {
+  border-radius: 10px;
+  box-shadow: var(--sh-1);
+}
+
+/* 右侧大纲标记 */
+.VPDocAsideOutline .outline-marker {
+  width: 2.5px;
+  border-radius: 2px;
+  background: linear-gradient(180deg, var(--ob-brand), var(--ob-sky));
+}
+
+/* 底部翻页卡片 */
+.VPDocFooter .pager-link {
+  border: 1px solid var(--ob-line);
+  border-radius: 12px;
+  background: var(--ob-card);
+  box-shadow: var(--sh-1), var(--sh-inset);
+  transition: transform 0.28s var(--ease), border-color 0.28s var(--ease), box-shadow 0.28s var(--ease);
+}
+
+.VPDocFooter .pager-link:hover {
+  border-color: color-mix(in srgb, var(--ob-brand) 48%, var(--ob-line-2));
+  box-shadow: var(--sh-2);
+  transform: translateY(-2px);
+}
+
+.VPFooter {
+  border-top: 1px solid var(--ob-line);
+  background: transparent !important;
+}

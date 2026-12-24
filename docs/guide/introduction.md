@@ -1,120 +1,57 @@
-# 认识 OneBlock 协议
+# OneBlock 协议简介
 
-OneBlock 是一项面向图形化编程环境与外部自动化工具的开放通信协议，它通过标准化的 WebSocket 与 HTTP 接口，帮助你让 AI 智能体、测试脚本或第三方工具安全地读取和修改 Scratch 与 TurboWarp 工程。
+OneBlock 是面向块编程（Scratch 生态）的本地控制与互操作协议，默认监听 `127.0.0.1:8765`。它将单体 `.sb3` 压缩包拆解为可 diff、可版本控制的目录结构与确定性文本 IR（`code.scratchdsl`），并通过统一的 HTTP/WebSocket 信封向 IDE、CI 脚本、编译器与 AI Agent 暴露只读查询、静态校验、积木级差异预览、原子写入、检查点回滚和运行时控制能力。
 
-## 协议定位
+## 为什么不直接操作 `.sb3`
 
-OneBlock 协议（基础路径为 `/oneblock/v1`）旨在参考 OneBot 的解耦设计思想，在图形化编程编辑器与外部应用之间建立一套稳定、与编程语言无关的通信契约。
+| 痛点 | `.sb3` 单体 zip | OneBlock 规范 |
+| :--- | :--- | :--- |
+| 版本控制 | `project.json` 单行压缩，Git diff 不可读 | 按角色拆分为 `sprites/<Name>/code.scratchdsl` 与 `sprite.json`，支持行级 diff |
+| 资产去重 | 相同图片/音频随副本重复打包 | 根目录内容寻址 `assets/<md5>.<ext>` |
+| 并发写入 | 无版本校验，整包覆盖易丢修改 | `script.apply_ir` 强制校验 `base_sha256` 并支持 `idempotency_key` |
+| 变更审查 | 缺少修改前的块级预览与人工审批 | `diff.preview` 产出 `diff.ready`，高危动作可触发 `approval.requested` |
+| 回滚恢复 | 依赖外部手动备份 | 内置 `.oneblock/checkpoints/` 检查点与 `checkpoint.rollback` |
+| 扩展兼容 | 非标积木易在转换时丢失 | `code.scratchdsl` 支持 `@raw("ext_opcode", {...});` 无损透传 |
 
-在传统的图形化编程工具中，工程数据、积木画布与运行引擎通常紧密耦合在同一个桌面或网页进程里。如果你希望让外部程序检查角色逻辑、生成积木脚本或执行自动化测试，往往需要直接修改编辑器的内部源码。OneBlock 将这些能力抽象为统一的控制指令（Action）与事件推送（Event）：
+## 协议中立与生态关系
 
-- 对应用开发者而言，只要遵循协议格式发送 JSON 请求，即可使用 Python、Node.js、Rust 或任意支持网络通信的语言接入不同的图形化编辑器。
-- 对编辑器实现者而言，只需在现有运行时外围封装一层协议网关，即可向外部生态开放可控的工程读写、差异预览和状态查询能力。
-- 对用户而言，同一个 AI 助手或自动化工作流可以跨编辑器复用，无需针对某个特定软件重复配置。
+OneBlock 协议本身保持实现中立：任何符合 [传输规范](/spec/transport)、[数据类型](/spec/data-types) 与 [动作定义](/spec/actions) 的宿主都可作为服务端。
 
-协议的传输层细节与数据模型定义请参阅 [传输层与通信规范](/spec/transport) 与 [通用数据类型](/spec/data-types)。
+- **参考实现**：[AgentWarp Docs](https://xiguaooo.github.io/agentwarp-docs/) 是 OneBlock 协议的参考实现文档，其 `code.scratchdsl` 语法与本规范保持一致。服务端在 `meta.connected` 事件中通过 `implementation` 与 `capabilities` 字段声明自身实现和能力集合。
+- **生态编译器**：`oneblock-cc` 是生态内的原生编译工具链，目标后端覆盖：
+  - **Python 后端**：Python 3 + `pygame` + PyInstaller
+  - **C++ 后端**：C++17 + Raylib + `OBValue`（30 FPS 定帧运行时）
+  - 编译时输出 `lowering-report.json`，使用 `BLOCK` / `LOWER` / `STUB` / `BRIDGE` 四类判定与 `4101–4108` 诊断码（见 [边界与降级](/interop/boundaries-and-lowering)）。
 
-## 解决的核心痛点
+## 标准能力清单
 
-OneBlock 协议的设计直接针对图形化编程在智能化协作与工程化管理中常见的四类障碍，帮助你降低集成成本并提升修改安全性。
+服务端在 WebSocket 握手后的首帧 `meta.connected` 中声明以下点分能力标识：
 
-1. 消除二进制工程文件带来的协作障碍。标准的 `.sb3` 文件是包含 `project.json` 与媒体资源的压缩包，不便于直接进行差异对比或局部修改。OneBlock 将工程映射为结构化的工作区目录，并配合文本化的 Scratch-IR 中间表示，使变更可以被清晰审查。
-2. 避免模型直接生成底层 JSON 导致的语法错误。让大语言模型直接编写完整的 Scratch 积木树很容易产生悬空引用、无效 opcode 或坐标丢失。通过协议规定的白名单校验与双向无损编译机制，外部应用只需操作简洁的文本脚本。
-3. 防止外部自动化操作意外破坏用户工程。直接覆盖工程文件往往缺乏回退途径。OneBlock 在规范层内置会话权限分级、修改前快照（Checkpoint）与视觉差异对比（Visual Block Diff），确保每一次重要变更都可预览、可确认、可撤销。
-4. 减少编辑器与智能体之间的重复适配。当新的 AI 编排框架或辅助工具出现时，协议网关能够屏蔽底层 `scratch-vm` 或 `scratch-blocks` 的版本差异，避免多端各自维护一套私有接口。
+| 能力标识 | 说明 |
+| :--- | :--- |
+| `project.git_layout` | 提供规范化的 Git 友好目录布局与内容寻址资产 |
+| `script.scratch_ir` | 支持 `code.scratchdsl` 读写、校验与无损 `@raw` 透传 |
+| `diff.visual_blocks` | 支持积木级差异预览并广播 `diff.ready` |
+| `checkpoint.rollback` | 支持项目快照创建与原子回滚 |
+| `completion.ghost_blocks` | 支持独立低延迟通道的幽灵积木补全 |
 
-## 与 AgentWarp IDE 的边界关系
+## 五个独立权限域
 
-OneBlock 协议与 AgentWarp IDE 是相互独立的开放规范与参考实现，清晰的边界有助于更多第三方编辑器和工具共同参与生态建设。
+OneBlock 采用 5 个相互正交的 Scope，不存在隐式包含关系：
 
-| 维度 | OneBlock 协议 | AgentWarp IDE |
-| --- | --- | --- |
-| 定位 | 开放、中立的通信协议与接口标准 | 基于 TurboWarp 生态的桌面端 AI 图形化编程工具 |
-| 文档站点 | 独立的 OneBlock 协议官方文档站 | 独立的 AgentWarp 产品与使用文档站 |
-| 职责范围 | 定义传输方式、身份验证、Action、Event、错误码与 Scratch-IR 契约 | 提供可视化编辑器界面、内置智能体侧边栏、扩展管理与工程工作流 |
-| 绑定关系 | 不依赖 AgentWarp，可被任意兼容编辑器或无头运行时实现 | 作为 OneBlock 协议的参考实现端之一接入网关 |
-| 演进方式 | 通过能力协商与版本号（`/oneblock/v1`）保持向后兼容 | 在遵循协议规范的前提下迭代桌面端交互与本地工具链 |
+| Scope | 覆盖范围 | 典型动作 |
+| :--- | :--- | :--- |
+| `read` | 读取状态、元数据、IR、资源与订阅事件 | `get_status`, `project.get_meta`, `script.get_ir`, `script.validate_ir`, `event.subscribe` |
+| `write` | 修改脚本 IR、角色、导出与管理检查点 | `script.apply_ir`, `project.export_sb3`, `checkpoint.create`, `checkpoint.rollback` |
+| `execute` | 控制虚拟机启停与广播 | `vm.start`, `vm.stop`, `vm.broadcast` |
+| `diff` | 生成积木级差异预览、幽灵补全与回滚确认 | `diff.preview`, `completion.suggest_ghost`, `checkpoint.rollback` |
+| `native` | 桥接本地原生 I/O 与扩展编译能力 | 声明 `native` 能力的扩展动作 |
 
-如果你正在为其他图形化编辑器实现兼容性接入，请直接以本协议站规范为准，无需依赖任何 AgentWarp 私有界面模块。相关实现准则请参阅 [实现端开发指南](/dev/implementer-guide)。
+完整鉴权规则见 [认证与权限](/spec/authentication)。
 
-## 典型应用场景对照表
+## 文档导航
 
-下表列出了 OneBlock 协议最常见的几类接入场景，帮助你快速判断协议在自身工作流中的作用。
-
-| 应用场景 | 核心调用方式 | 主要依赖能力 | 典型收益 |
-| --- | --- | --- | --- |
-| AI 对话式编程助手 | WebSocket 双向通信与 Action 调用 | 读取工程结构、写入 Scratch-IR、推送视觉差异 | 智能体可在确认前展示积木增删改效果 |
-| 实时积木补全（幽灵积木） | 低延迟请求通道与取消令牌 | `ghost_blocks` 快速通道、局部上下文读取 | 绕过完整智能体循环，减少画布补全延迟 |
-| 自动化教学与作业评测 | HTTP 批量查询与无头运行校验 | 工程元数据读取、角色脚本导出、运行状态查询 | 支持批量检查逻辑结构与关键事件积木 |
-| 版本化协作与差异审查 | 工作区目录同步与 Checkpoint | 解构目录映射、快照创建与回滚 | 让图形化工程适配常规 Git 分支与合并流程 |
-| 跨语言编译与静态分析 | HTTP 读取接口与 IR 导出 | Scratch-IR 无损转换、opcode 白名单校验 | 在外部工具中对 Scratch 逻辑进行检查或转换 |
-
-## 一次典型接入的工作流程
-
-了解协议从建立连接到提交修改的完整闭环，可以帮助你在动手编码前建立清晰的交互预期。
-
-1. 发现与连接：应用端读取本地网关地址与会话令牌，通过 HTTP 或 WebSocket 连接至 `/oneblock/v1`。
-2. 状态与能力检查：调用 `system.get_status` 获取协议版本、工作区打开状态以及当前实现端支持的 `capabilities` 列表。
-3. 读取工程上下文：调用 `project.get_info` 或角色读取接口，获得工程结构、角色列表与 `code.scratchdsl` 脚本。
-4. 生成候选变更：外部智能体或脚本基于 Scratch-IR 构造修改后的文本脚本，并保留原有 `@pos` 与 `@note` 注释。
-5. 差异预览与审核：先以 `preview_only: true` 发起写入请求，由网关校验白名单、创建快照并输出结构化差异摘要。
-6. 确认提交或回滚：审核通过后正式写入运行时；如发现逻辑异常，随时依据快照 ID 恢复基线状态。
-
-## 协议通信模式概览
-
-OneBlock 协议支持请求响应与事件推送两种互补模式，帮助你根据任务特点选择合适的网络交互方式。
-
-| 通信模式 | 典型入口 | 交互方向 | 适用任务 |
-| --- | --- | --- | --- |
-| HTTP 短连接 | `POST /oneblock/v1/action` | 应用端发起，网关同步返回 | 状态探测、批量导出、CI 自动化检查 |
-| 正向 WebSocket | `ws://<host>:<port>/oneblock/v1/ws` | 双向长连接 | 智能体交互、监听心跳与画布变更 |
-| 反向 WebSocket | 应用端监听，网关主动连接 | 双向长连接 | 多工作区统一调度、集中代理服务 |
-
-在大多数本地桌面开发场景中，建议优先使用 HTTP 完成单次查询验证，再通过正向 WebSocket 建立实时协作通道。
-
-## 何时适合接入
-
-在决定是否引入 OneBlock 协议前，可以先核对你的项目需求是否与协议的适用边界相匹配。
-
-### 适合接入的情况
-
-- 你正在开发需要读取或修改 Scratch / TurboWarp 工程的 AI 智能体、自动化脚本或插件。
-- 你希望为自研的图形化编辑器提供标准化外部控制接口，同时避免直接暴露底层运行时对象。
-- 你需要在修改用户积木之前提供可靠的差异预览、权限隔离与快照回滚机制。
-- 你计划让同一套测试或分析工具同时适配桌面端、网页端和无头（Headless）运行时环境。
-
-### 暂不建议直接接入的情况
-
-- 你的需求仅限离线解析单个静态 `.sb3` 文件，且不需要与运行中的编辑器或动态事件交互；此时直接使用本地解析库更轻量。
-- 你需要直接操控编辑器画布的私有 DOM 结构或自定义主题样式；这些属于编辑器 UI 扩展范畴，不在 OneBlock 协议职责范围内。
-- 你的场景涉及未经用户授权的后台系统命令执行；协议默认遵循最小权限原则，不会绕过实现端的安全确认机制。
-
-## 安全与权限模型简介
-
-OneBlock 默认以安全可控为前提设计接口边界，帮助你避免未经授权的脚本覆盖或误操作。
-
-- 所有非公开控制指令均须携带有效会话令牌，并在网关层完成权限级别校验。
-- 写入类操作默认与 `readonly` 令牌隔离，确保仅需读取工程的工具无法误改积木逻辑。
-- 实现端可以针对非沙盒扩展指令强制要求界面弹窗确认，不因外部请求携带写入令牌而跳过安全提示。
-
-有关令牌格式、轮换策略与权限分级表，请参阅 [身份验证与权限](/spec/authentication)。
-
-## 协议版本与兼容性承诺
-
-当前稳定规划的基础版本为 `/oneblock/v1`，版本号体现在 HTTP 基础路径与 WebSocket 握手路径中，用于保障应用端与实现端之间的明确预期。
-
-- 在主版本 `v1` 周期内，标准 Action 名称、核心字段类型与通用错误码结构保持向后兼容。
-- 实现端可以通过能力协商字段声明可选特性（例如 `visual_diff`、`checkpoint` 或 `ghost_blocks`），应用端应在调用前按需检查能力列表。
-- 新增的实验性扩展能力应使用带命名空间前缀的标识，避免与标准字段冲突。
-
-有关错误码与兼容策略的完整定义，请参阅 [错误码与异常处理](/spec/errors) 与 [一致性测试说明](/dev/conformance)。
-
-## 下一步阅读引导
-
-完成对协议定位的了解后，你可以按照自己的角色选择后续阅读路径，快速进入实际开发。
-
-- 希望理解系统分层、网关路由与 Scratch-IR 工作机制：阅读 [整体架构与设计原则](/guide/architecture)。
-- 希望立即在本地完成首次 HTTP 查询、WebSocket 心跳监听与脚本写入：阅读 [五分钟快速开始](/guide/quickstart)。
-- 希望系统掌握工作区目录、会话令牌、快照与幽灵积木等术语：阅读 [核心概念说明](/guide/concepts)。
-- 希望查看可直接运行的客户端示例代码：前往 [Python 接入示例](/dev/examples-python) 或 [Node.js 接入示例](/dev/examples-node)。
-- 希望排查常见问题或了解后续演进计划：查看 [常见问题与路线图](/dev/faq-and-roadmap)。
+- **协议导读**：[快速开始](/guide/quickstart) · [核心概念](/guide/concepts) · [系统架构](/guide/architecture)
+- **正式规范**：[传输规范](/spec/transport) · [鉴权与权限](/spec/authentication) · [数据类型](/spec/data-types) · [动作参考](/spec/actions) · [事件参考](/spec/events) · [错误码](/spec/errors)
+- **互操作与编译**：[互操作总览](/interop/overview) · [Python](/interop/python) · [JavaScript](/interop/javascript) · [系统语言](/interop/systems-languages) · [边界与降级](/interop/boundaries-and-lowering) · [Scratch 积木参考](/interop/scratch-blocks-reference)
+- **实现与接入**：[实现指南](/dev/implementer-guide) · [一致性测试](/dev/conformance) · [Python 示例](/dev/examples-python) · [Node 示例](/dev/examples-node) · [FAQ 与路线图](/dev/faq-and-roadmap)

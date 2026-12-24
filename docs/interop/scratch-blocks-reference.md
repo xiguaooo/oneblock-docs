@@ -11,9 +11,9 @@
 | 编号 | 分类名称 | Opcode 前缀 | 积木数量构成 | 适用范围 |
 | --- | --- | --- | --- | --- |
 | 1 | 运动（Motion） | `motion_` | 18 块（15 堆叠 + 3 汇报） | 仅角色 |
-| 2 | 外观（Looks） | `looks_` | 20 块（17 堆叠 + 3 汇报） | 角色与舞台（部分专用） |
+| 2 | 外观（Looks） | `looks_` | 21 种 opcode（角色可见 20 块，含仅舞台的 `looks_switchbackdroptoandwait`） | 角色与舞台（部分专用） |
 | 3 | 声音（Sound） | `sound_` | 9 块（8 堆叠 + 1 汇报） | 角色与舞台 |
-| 4 | 事件（Events） | `event_` | 8 块（6 帽子 + 2 堆叠） | 角色与舞台（点击事件有区别） |
+| 4 | 事件（Events） | `event_` | 9 种 opcode（单目标可见 8 块，点击事件按角色/舞台区分） | 角色与舞台（点击事件有区别） |
 | 5 | 控制（Control） | `control_` | 11 块（1 帽子 + 5 C型 + 3 堆叠 + 2 终结） | 角色与舞台（克隆仅角色有效） |
 | 6 | 侦测（Sensing） | `sensing_` | 18 块（3 堆叠 + 5 布尔 + 10 汇报） | 角色与舞台（碰撞检测仅角色） |
 | 7 | 运算（Operators） | `operator_` | 18 块（7 布尔 + 11 汇报） | 角色与舞台 |
@@ -95,12 +95,12 @@
 
 | 积木名称 | Opcode | 形状 | Scratch-IR 写法 | 互转说明 |
 | --- | --- | --- | --- | --- |
-| 当绿旗被点击 | `event_whenflagclicked` | 帽子 | `@when_flag_clicked` | 对应程序主入口 |
+| 当绿旗被点击 | `event_whenflagclicked` | 帽子 | `@event.when_green_flag()` | 对应程序主入口 |
 | 当按下 (KEY) 键 | `event_whenkeypressed` | 帽子 | `@when_key_pressed(key)` | 键盘触发器 |
 | 当角色/舞台被点击 | `event_whenthisspriteclicked` / `event_whenstageclicked` | 帽子 | `@when_clicked` | 角色与舞台 opcode 不同 |
 | 当背景换成 (BACKDROP) | `event_whenbackdropswitchesto` | 帽子 | `@when_backdrop_switches(name)` | 场景状态触发 |
 | 当 (MENU) > (VALUE) | `event_whengreaterthan` | 帽子 | `@when_greater_than(metric, val)` | `LOUDNESS` / `TIMER` |
-| 当接收到 (BROADCAST) | `event_whenbroadcastreceived` | 帽子 | `@when_receive(msg)` | 订阅命名消息 |
+| 当接收到 (BROADCAST) | `event_whenbroadcastreceived` | 帽子 | `@event.when_broadcast_received(msg)` | 订阅命名消息 |
 | 广播 (BROADCAST) | `event_broadcast` | 堆叠 | `broadcast(msg)` | 非阻塞发送 |
 | 广播 (BROADCAST) 并等待 | `event_broadcastandwait` | 堆叠 | `broadcast_and_wait(msg)` | 等待所有接收脚本完成 |
 
@@ -170,7 +170,7 @@
 | (S1) 包含 (S2) ? | `operator_contains` | 布尔 | `contains(s1, s2)` | 不区分大小写 |
 | (A) 除以 (B) 的余数 | `operator_mod` | 汇报 | `mod(a, b)` | 与 Python `%` 同号语义接近 |
 | 四舍五入 (N) | `operator_round` | 汇报 | `round_num(n)` | 标量取整 |
-| (OP) (N) | `operator_mathop` | 汇报 | `math_op(op, n)` | abs/floor/ceiling/sqrt/sin/cos/tan/asin/acos/atan/ln/log/e^/10^ |
+| (OP) (N) | `operator_mathop` | 汇报 | `math_op(op, n)` | abs/floor/ceiling/sqrt/sin/cos/tan/asin/acos/atan/ln/log/`e ^` / `10 ^`（注意 `^` 前有空格） |
 
 ## 8. 变量与列表（Variables）
 
